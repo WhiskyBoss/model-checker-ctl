@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>模型檢驗：CTL 時序邏輯與 Kripke 結構</title>
+<style>
+:root{--bg:#1c1207;--card:#2b1d0e;--ink:#fdf3e3;--mut:#d8bfa0;--acc:#f59e0b;--acc2:#a78bfa;--ok:#34d399;--bad:#fb7185;--line:#57401f}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 8px;max-width:1020px;margin:auto}h1{font-size:1.5rem;margin:0 0 6px}.sub{color:var(--mut);margin:0}
+main{max-width:1020px;margin:auto;padding:12px 16px 40px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}.card h2{font-size:1.05rem;margin:0 0 10px}
+label{display:block;font-size:.9rem;color:var(--mut);margin:10px 0 4px}
+textarea,input{width:100%;background:#20150a;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit}
+textarea{font-family:ui-monospace,Menlo,monospace;min-height:150px}
+button{background:var(--acc);color:#2a1a02;border:0;border-radius:10px;padding:10px 16px;font:inherit;font-weight:700;cursor:pointer;margin:6px 6px 0 0}
+button.ghost{background:transparent;color:var(--acc);border:1px solid var(--acc)}
+button.formula{background:#20150a;color:var(--acc2);border:1px solid var(--acc2);font-family:ui-monospace,monospace;font-weight:400}
+#verdict{font-size:1.25rem;font-weight:800}.sat{color:var(--ok)}.unsat{color:var(--bad)}
+pre{background:#20150a;border:1px solid var(--line);border-radius:10px;padding:10px;overflow:auto;max-height:280px;font-size:.85rem;white-space:pre-wrap}
+canvas{width:100%;height:auto;background:#20150a;border:1px solid var(--line);border-radius:10px}
+.note{color:var(--mut);font-size:.9rem}footer{max-width:1020px;margin:auto;padding:0 16px 32px;color:var(--mut);font-size:.88rem}
+table{width:100%;border-collapse:collapse;font-size:.9rem}td,th{border-bottom:1px solid var(--line);padding:5px;text-align:left;vertical-align:top}
+code{background:#20150a;padding:1px 5px;border-radius:5px}
+.chip{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 10px;margin:2px;font-family:ui-monospace,monospace}
+.chip.t{background:#0b3527;border-color:var(--ok)}.chip.f{background:#3a1622;border-color:var(--bad)}
+@media(min-width:780px){.cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}}
+</style>
+</head>
+<body>
+<header>
+<h1>🔍 模型檢驗（CTL Model Checker）</h1>
+<p class="sub">編輯 Kripke 結構、輸入 CTL 時序公式，以最小／最大不動點標記演算法（fixpoint labelling）逐子公式計算滿足集合，並給出見證路徑或反例套索（lasso）。</p>
+</header>
+<main>
+<section class="card">
+<h2>1. Kripke 結構</h2>
+<p class="note">格式：<code>state 名稱: init, 原子命題…</code> 定義狀態（<code>init</code> 為初始狀態）；<code>來源 -&gt; 目標1, 目標2</code> 定義轉移。CTL 要求轉移關係為全函數：無出邊的狀態會自動加上自環並在下方標示。</p>
+<div id="presets"></div>
+<label for="model">模型</label>
+<textarea id="model" spellcheck="false"></textarea>
+<label for="formula">CTL 公式（支援 ! &amp; | -&gt; &lt;-&gt;、EX AX EF AF EG AG、E[ φ U ψ ]、A[ φ U ψ ]）</label>
+<input id="formula" spellcheck="false">
+<div id="formulaBtns"></div>
+<button id="checkBtn">▶ 檢驗</button>
+<p id="inputInfo" class="note"></p>
+</section>
+
+<section class="card">
+<h2>2. 結果</h2>
+<p id="verdict">尚未檢驗</p>
+<div id="stateChips"></div>
+<p id="witness" class="note"></p>
+<button id="stepBtn" class="ghost">▶ 逐步播放見證／反例路徑</button>
+</section>
+
+<div class="cols">
+<section class="card">
+<h2>3. 狀態圖</h2>
+<canvas id="graph" width="640" height="460"></canvas>
+<p class="note">綠色＝滿足公式，紅色＝不滿足，雙圈＝初始狀態，紫色粗線＝見證／反例路徑。狀態以環形排版（教學用，非自動佈局最佳化）。</p>
+</section>
+<section class="card">
+<h2>4. 子公式標記與不動點迭代</h2>
+<div id="labels"></div>
+<label>不動點迭代紀錄</label>
+<pre id="iterLog">—</pre>
+</section>
+</div>
+
+<section class="card">
+<h2>原理速記（誠實標示）</h2>
+<ul class="note">
+<li><b>標記演算法</b>：由內而外對每個子公式計算滿足它的狀態集合；布林運算子是集合運算，時序運算子是不動點。</li>
+<li><b>最小不動點 μ</b>（EF、AF、EU、AU）：由空集出發單調擴張——「有限步內必達」的性質。例：EF φ = μZ. φ ∨ EX Z。</li>
+<li><b>最大不動點 ν</b>（EG、AG）：由全集出發單調收縮——「永遠維持」的性質。例：EG φ = νZ. φ ∧ EX Z。</li>
+<li><b>AX</b> 用對偶計算：AX φ = ¬EX ¬φ；前像 pre∃(S) 是「有後繼落在 S」的狀態集合。</li>
+<li><b>反例</b>：AG／AF 失敗時給出有限路徑或套索（前綴 + 循環），套索即一條無限反例路徑的有限表示。</li>
+<li>限制：顯式狀態枚舉（非 BDD 符號式），適合教學規模（數十個狀態）；工業工具如 NuSMV、SPIN 使用符號式或偏序化簡處理天文數字狀態空間。</li>
+</ul>
+</section>
+</main>
+<footer>
+<p><b>免責聲明</b>：本網站為非營利教育用途的互動示範，演算法為真實實作但未經工業級驗證，不應作為正式驗證或安全關鍵決策的唯一依據。所有計算皆在本機瀏覽器完成，不上傳任何資料。</p>
+</footer>
+<script>
+"use strict";
+/* ===== Kripke model parsing ===== */
+function parseModel(text){
+  const states=[], byName=new Map(), transitions=new Map(), warnings=[];
+  const lines=String(text).split(/\r?\n/).map(l=>l.replace(/#.*$/,"").trim()).filter(l=>l);
+  const ensure=name=>{
+    if(!byName.has(name)){
+      const s={name,props:new Set(),init:false,index:states.length};
+      byName.set(name,s); states.push(s); transitions.set(name,[]);
+    }
+    return byName.get(name);
+  };
+  for(const line of lines){
+    let m=line.match(/^state\s+([A-Za-z0-9_]+)\s*(?::\s*(.*))?$/);
+    if(m){
+      const s=ensure(m[1]);
+      for(const tok of (m[2]||"").split(/[,\s]+/).filter(t=>t)){
+        if(tok==="init") s.init=true; else s.props.add(tok);
+      }
+      continue;
+    }
+    m=line.match(/^([A-Za-z0-9_]+)\s*->\s*(.+)$/);
+    if(m){
+      ensure(m[1]);
+      for(const dst of m[2].split(/[,\s]+/).filter(t=>t)){
+        ensure(dst);
+        if(!transitions.get(m[1]).includes(dst)) transitions.get(m[1]).push(dst);
+      }
+      continue;
+    }
+    throw new Error("無法解析模型行："+line);
+  }
+  if(!states.length) throw new Error("模型沒有狀態");
+  for(const s of states){
+    if(transitions.get(s.name).length===0){
+      transitions.get(s.name).push(s.name);
+      warnings.push("狀態 "+s.name+" 無出邊，已自動加上自環（CTL 要求轉移全函數）");
+    }
+  }
+  if(!states.some(s=>s.init)){ states[0].init=true; warnings.push("未指定 init，預設以第一個狀態 "+states[0].name+" 為初始狀態"); }
+  const succ={}, pred={};
+  for(const s of states){ succ[s.name]=transitions.get(s.name).slice(); pred[s.name]=[]; }
+  for(const s of states) for(const d of succ[s.name]) pred[d].push(s.name);
+  return {states,succ,pred,warnings,
+    initial:states.filter(s=>s.init).map(s=>s.name),
+    props:[...new Set(states.flatMap(s=>[...s.props]))]};
+}
+/* ===== CTL parsing ===== */
+function tokenizeCTL(s){
+  const tokens=[]; let i=0;
+  while(i<s.length){
+    const c=s[i];
+    if(/\s/.test(c)){i++;continue;}
+    if(s.startsWith("<->",i)){tokens.push({t:"iff"});i+=3;continue;}
+    if(s.startsWith("->",i)){tokens.push({t:"imp"});i+=2;continue;}
+    if("()[]!~&|∧∨¬".includes(c)){
+      tokens.push({t:{"(":"lp",")":"rp","[":"lb","]":"rb","!":"not","~":"not","¬":"not","&":"and","∧":"and","|":"or","∨":"or"}[c]});
+      i++;continue;
+    }
+    const m=s.slice(i).match(/^[A-Za-z_][A-Za-z0-9_]*/);
+    if(m){ tokens.push({t:"id",v:m[0]}); i+=m[0].length; continue; }
+    throw new Error("公式中有無法解析的字元："+c);
+  }
+  return tokens;
+}
+const TEMPORAL=["EX","AX","EF","AF","EG","AG"];
+function parseCTL(text){
+  const tokens=tokenizeCTL(String(text)); let pos=0;
+  const peek=()=>tokens[pos], eat=t=>{ if(!peek()||peek().t!==t) throw new Error("公式語法錯誤：預期 "+t); pos++; };
+  function parseIff(){ let l=parseImp(); while(peek()&&peek().t==="iff"){pos++;l={op:"iff",a:l,b:parseImp()};} return l; }
+  function parseImp(){ const l=parseOr(); if(peek()&&peek().t==="imp"){pos++;return {op:"imp",a:l,b:parseImp()};} return l; }
+  function parseOr(){ let l=parseAnd(); while(peek()&&peek().t==="or"){pos++;l={op:"or",a:l,b:parseAnd()};} return l; }
+  function parseAnd(){ let l=parseUnary(); while(peek()&&peek().t==="and"){pos++;l={op:"and",a:l,b:parseUnary()};} return l; }
+  function parseUnary(){
+    const tk=peek();
+    if(!tk) throw new Error("公式不完整");
+    if(tk.t==="not"){pos++;return {op:"not",a:parseUnary()};}
+    if(tk.t==="lp"){pos++;const e=parseIff();eat("rp");return e;}
+    if(tk.t==="id"){
+      if(TEMPORAL.includes(tk.v)){ pos++; return {op:tk.v,a:parseUnary()}; }
+      if(tk.v==="E"||tk.v==="A"){
+        const quant=tk.v; pos++;
+        if(peek()&&(peek().t==="lb"||peek().t==="lp")){
+          const close=peek().t==="lb"?"rb":"rp"; pos++;
+          const a=parseIff();
+          const u=peek();
+          if(!u||u.t!=="id"||u.v!=="U") throw new Error("預期 U（until）");
+          pos++; const b=parseIff(); eat(close);
+          return {op:quant+"U",a,b};
+        }
+        throw new Error(quant+" 後面必須接 [ φ U ψ ]");
+      }
+      if(tk.v==="true"){pos++;return {op:"true"};}
+      if(tk.v==="false"){pos++;return {op:"false"};}
+      if(tk.v==="U") throw new Error("U 必須出現在 E[ … U … ] 或 A[ … U … ] 內");
+      pos++; return {op:"prop",name:tk.v};
+    }
+    throw new Error("公式語法錯誤：意外的符號");
+  }
+  const ast=parseIff();
+  if(pos!==tokens.length) throw new Error("公式尾端有多餘符號");
+  return ast;
+}
+function formatCTL(f){
+  switch(f.op){
+    case "true":return "true"; case "false":return "false"; case "prop":return f.name;
+    case "not":return "¬"+wrap(f.a);
+    case "and":return wrap(f.a)+" ∧ "+wrap(f.b);
+    case "or":return wrap(f.a)+" ∨ "+wrap(f.b);
+    case "imp":return wrap(f.a)+" → "+wrap(f.b);
+    case "iff":return wrap(f.a)+" ↔ "+wrap(f.b);
+    case "EU":return "E["+formatCTL(f.a)+" U "+formatCTL(f.b)+"]";
+    case "AU":return "A["+formatCTL(f.a)+" U "+formatCTL(f.b)+"]";
+    default:return f.op+" "+wrap(f.a);
+  }
+  function wrap(x){ return ["and","or","imp","iff"].includes(x.op)?"("+formatCTL(x)+")":formatCTL(x); }
+}
+/* ===== labelling algorithm ===== */
+function check(model,formula){
+  const ast=typeof formula==="string"?parseCTL(formula):formula;
+  const names=model.states.map(s=>s.name);
+  const all=new Set(names);
+  const labels=new Map(); /* structural key -> {formula, set} */
+  const iterations=[];
+  const preE=S=>{ const out=new Set(); for(const s of S) for(const p of model.pred[s]) out.add(p); return out; };
+  const preA=S=>{ const comp=new Set(names.filter(n=>!S.has(n)));
+    const bad=preE(comp); return new Set(names.filter(n=>!bad.has(n))); };
+  const union=(a,b)=>new Set([...a,...b]);
+  const inter=(a,b)=>new Set([...a].filter(x=>b.has(x)));
+  const compl=a=>new Set(names.filter(n=>!a.has(n)));
+  const eqSet=(a,b)=>a.size===b.size&&[...a].every(x=>b.has(x));
+  function fixpoint(kind,step,label){
+    let Z=kind==="mu"?new Set():new Set(all);
+    const sizes=[Z.size];
+    for(let i=0;i<=names.length+1;i++){
+      const next=step(Z); sizes.push(next.size);
+      if(eqSet(next,Z)){ Z=next; break; }
+      Z=next;
+    }
+    iterations.push({formula:label,kind:kind==="mu"?"μ 最小":"ν 最大",sizes});
+    return Z;
+  }
+  function evalF(f){
+    const key=formatCTL(f);
+    if(labels.has(key)) return labels.get(key).set;
+    let set;
+    switch(f.op){
+      case "true": set=new Set(all); break;
+      case "false": set=new Set(); break;
+      case "prop": set=new Set(model.states.filter(s=>s.props.has(f.name)).map(s=>s.name)); break;
+      case "not": set=compl(evalF(f.a)); break;
+      case "and": set=inter(evalF(f.a),evalF(f.b)); break;
+      case "or": set=union(evalF(f.a),evalF(f.b)); break;
+      case "imp": set=union(compl(evalF(f.a)),evalF(f.b)); break;
+      case "iff": { const A=evalF(f.a),B=evalF(f.b);
+        set=union(inter(A,B),inter(compl(A),compl(B))); break; }
+      case "EX": set=preE(evalF(f.a)); break;
+      case "AX": set=preA(evalF(f.a)); break;
+      case "EF": { const A=evalF(f.a);
+        set=fixpoint("mu",Z=>union(A,preE(Z)),key); break; }
+      case "AF": { const A=evalF(f.a);
+        set=fixpoint("mu",Z=>union(A,preA(Z)),key); break; }
+      case "EG": { const A=evalF(f.a);
+        set=fixpoint("nu",Z=>inter(A,preE(Z)),key); break; }
+      case "AG": { const A=evalF(f.a);
+        set=fixpoint("nu",Z=>inter(A,preA(Z)),key); break; }
+      case "EU": { const A=evalF(f.a),B=evalF(f.b);
+        set=fixpoint("mu",Z=>union(B,inter(A,preE(Z))),key); break; }
+      case "AU": { const A=evalF(f.a),B=evalF(f.b);
+        set=fixpoint("mu",Z=>union(B,inter(A,preA(Z))),key); break; }
+      default: throw new Error("未知運算子 "+f.op);
+    }
+    labels.set(key,{formula:f,set});
+    return set;
+  }
+  const sat=evalF(ast);
+  const labelList=[...labels.entries()].map(([text,v])=>({text,states:[...v.set]}));
+  return {ast,sat:[...sat],satSet:sat,labels:labelList,iterations,
+    holdsAtInitial:model.initial.every(s=>sat.has(s)),
+    initialResults:model.initial.map(s=>({state:s,holds:sat.has(s)}))};
+}
+/* ===== witness / counterexample extraction ===== */
+function bfsPath(model,start,allowed,isGoal){
+  if(!allowed.has(start)) return null;
+  const prev=new Map([[start,null]]); const queue=[start];
+  while(queue.length){
+    const cur=queue.shift();
+    if(isGoal(cur)){
+      const path=[]; let x=cur;
+      while(x!==null){path.unshift(x);x=prev.get(x);}
+      return path;
+    }
+    for(const nxt of model.succ[cur])
+      if(allowed.has(nxt)&&!prev.has(nxt)){prev.set(nxt,cur);queue.push(nxt);}
+  }
+  return null;
+}
+function lassoIn(model,start,allowed){
+  /* every state in an EG set has a successor in the set: follow until repeat */
+  const path=[start], seenAt=new Map([[start,0]]);
+  let cur=start;
+  for(let i=0;i<10000;i++){
+    const nxt=model.succ[cur].find(s=>allowed.has(s));
+    if(nxt===undefined) return null;
+    if(seenAt.has(nxt)) return {states:path,cycleStart:seenAt.get(nxt)};
+    seenAt.set(nxt,path.length); path.push(nxt); cur=nxt;
+  }
+  return null;
+}
+function witness(model,formula,start){
+  const ast=typeof formula==="string"?parseCTL(formula):formula;
+  const res=check(model,ast);
+  const satOf=f=>check(model,f).satSet;
+  const all=new Set(model.states.map(s=>s.name));
+  const compl=S=>new Set([...all].filter(x=>!S.has(x)));
+  const holds=res.satSet.has(start);
+  const f=ast;
+  const pathResult=(states,desc)=>({type:"path",states,cycleStart:-1,holds,desc});
+  const lassoResult=(l,desc)=>l?{type:"lasso",states:l.states,cycleStart:l.cycleStart,holds,desc}:null;
+  switch(f.op){
+    case "EF": if(holds){
+        const target=satOf(f.a);
+        return pathResult(bfsPath(model,start,all,s=>target.has(s)),
+          "見證路徑：到達滿足 "+formatCTL(f.a)+" 的狀態"); }
+      return null;
+    case "EG": if(holds){
+        return lassoResult(lassoIn(model,start,satOf(f.a)),
+          "見證套索：永遠停留在滿足 "+formatCTL(f.a)+" 的狀態中循環"); }
+      return null;
+    case "AG": if(!holds){
+        const bad=compl(satOf(f.a));
+        return pathResult(bfsPath(model,start,all,s=>bad.has(s)),
+          "反例路徑：到達違反 "+formatCTL(f.a)+" 的狀態"); }
+      return null;
+    case "AF": if(!holds){
+        const egNot=satOf({op:"EG",a:{op:"not",a:f.a}});
+        const toCycle=bfsPath(model,start,all,s=>egNot.has(s));
+        if(!toCycle) return null;
+        const tail=lassoIn(model,toCycle[toCycle.length-1],egNot);
+        if(!tail) return null;
+        const states=[...toCycle.slice(0,-1),...tail.states];
+        return {type:"lasso",states,cycleStart:toCycle.length-1+tail.cycleStart,holds,
+          desc:"反例套索：沿此無限路徑永遠到不了滿足 "+formatCTL(f.a)+" 的狀態"};
+      }
+      return null;
+    case "EX": if(holds){
+        const target=satOf(f.a);
+        const nxt=model.succ[start].find(s=>target.has(s));
+        return pathResult([start,nxt],"見證：後繼 "+nxt+" 滿足 "+formatCTL(f.a)); }
+      return null;
+    case "AX": if(!holds){
+        const target=satOf(f.a);
+        const nxt=model.succ[start].find(s=>!target.has(s));
+        return pathResult([start,nxt],"反例：後繼 "+nxt+" 違反 "+formatCTL(f.a)); }
+      return null;
+    case "EU": if(holds){
+        const A=satOf(f.a),B=satOf(f.b);
+        const allowed=new Set([...A,...B]);
+        return pathResult(bfsPath(model,start,allowed,s=>B.has(s)),
+          "見證路徑："+formatCTL(f.a)+" 一路成立直到 "+formatCTL(f.b)); }
+      return null;
+    case "AU": if(!holds){
+        const A=satOf(f.a),B=satOf(f.b);
+        const notB=compl(B);
+        const badNow=new Set([...notB].filter(s=>!A.has(s)));
+        const p=bfsPath(model,start,notB,s=>badNow.has(s));
+        if(p) return pathResult(p,"反例路徑："+formatCTL(f.b)+" 未到達前 "+formatCTL(f.a)+" 已先失效");
+        const egNotB=satOf({op:"EG",a:{op:"not",a:f.b}});
+        const toCycle=bfsPath(model,start,all,s=>egNotB.has(s));
+        if(!toCycle) return null;
+        const tail=lassoIn(model,toCycle[toCycle.length-1],egNotB);
+        if(!tail) return null;
+        return {type:"lasso",states:[...toCycle.slice(0,-1),...tail.states],
+          cycleStart:toCycle.length-1+tail.cycleStart,holds,
+          desc:"反例套索：沿此路徑 "+formatCTL(f.b)+" 永遠不到達"};
+      }
+      return null;
+    case "not": {
+      const inner=witness(model,f.a,start);
+      if(inner) return {...inner,holds,desc:(holds?"見證（否定式）：":"反例（否定式）：")+inner.desc};
+      return null;
+    }
+    default: return null;
+  }
+}
+const PRESETS=[
+ {name:"交通號誌",formulas:["AG (green -> AF red)","EF red","EG green","AG !(green & red)","AX yellow"],
+  text:"state G: init, green\nstate Y: yellow\nstate R: red\nG -> Y\nY -> R\nR -> G"},
+ {name:"請求—授權（可能餓死）",formulas:["AG (req -> AF grant)","EF grant","AG (req -> EF grant)","AG (grant -> AX idle)"],
+  text:"state idle: init, idle\nstate waiting: req\nstate granted: grant\nidle -> idle, waiting\nwaiting -> waiting, granted\ngranted -> idle"},
+ {name:"互斥鎖（兩行程）",formulas:["AG !(crit1 & crit2)","EF crit1","AG (try1 -> EF crit1)","EG !crit1"],
+  text:"state NN: init\nstate TN: try1\nstate CN: crit1\nstate NT: try2\nstate NC: crit2\nNN -> TN, NT, NN\nTN -> CN, TN\nCN -> NN\nNT -> NC, NT\nNC -> NN"},
+ {name:"微波爐門",formulas:["AG (cooking -> !open)","AG (closed -> EF cooking)","EF (open & done)"],
+  text:"state closed: init\nstate openS: open\nstate run: cooking, closed\nstate finished: done, closed\nclosed -> openS, run\nopenS -> closed\nrun -> finished\nfinished -> openS, closed"}
+];
+/* ===== UI ===== */
+const $=id=>document.getElementById(id);
+let lastModel=null,lastResult=null,lastWitness=null,highlightIdx=-1,playTimer=null;
+function drawGraph(){
+  const cv=$("graph"); if(!cv) return;
+  const ctx=cv.getContext&&cv.getContext("2d"); if(!ctx) return;
+  const W=cv.width,H=cv.height; ctx.clearRect(0,0,W,H);
+  if(!lastModel) return;
+  const names=lastModel.states.map(s=>s.name);
+  const cx=W/2,cy=H/2,R=Math.min(W,H)/2-70;
+  const pos=new Map();
+  names.forEach((n,i)=>{
+    const ang=names.length===1?-Math.PI/2:-Math.PI/2+2*Math.PI*i/names.length;
+    pos.set(n,{x:cx+R*Math.cos(ang),y:cy+R*Math.sin(ang)});
+  });
+  const witEdges=new Set();
+  if(lastWitness){
+    const st=lastWitness.states;
+    for(let i=0;i+1<st.length;i++) witEdges.add(st[i]+"->"+st[i+1]);
+    if(lastWitness.type==="lasso"&&lastWitness.cycleStart>=0&&st.length)
+      witEdges.add(st[st.length-1]+"->"+st[lastWitness.cycleStart]);
+  }
+  for(const s of names) for(const d of lastModel.succ[s]){
+    const a=pos.get(s),b=pos.get(d),hot=witEdges.has(s+"->"+d);
+    ctx.strokeStyle=hot?"#a78bfa":"#8a6d3f"; ctx.lineWidth=hot?3.5:1.4;
+    ctx.fillStyle=ctx.strokeStyle;
+    if(s===d){
+      ctx.beginPath(); ctx.arc(a.x,a.y-34,15,0,7); ctx.stroke();
+      continue;
+    }
+    const ang=Math.atan2(b.y-a.y,b.x-a.x);
+    const x1=a.x+30*Math.cos(ang),y1=a.y+30*Math.sin(ang);
+    const x2=b.x-34*Math.cos(ang),y2=b.y-34*Math.sin(ang);
+    ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x2,y2);
+    ctx.lineTo(x2-10*Math.cos(ang-0.42),y2-10*Math.sin(ang-0.42));
+    ctx.lineTo(x2-10*Math.cos(ang+0.42),y2-10*Math.sin(ang+0.42));
+    ctx.closePath(); ctx.fill();
+  }
+  for(const s of lastModel.states){
+    const p=pos.get(s.name), sat=lastResult&&lastResult.satSet.has(s.name);
+    const isHi=lastWitness&&highlightIdx>=0&&lastWitness.states[highlightIdx]===s.name;
+    ctx.beginPath(); ctx.arc(p.x,p.y,isHi?34:30,0,7);
+    ctx.fillStyle=sat?"#0b3527":"#3a1622"; ctx.fill();
+    ctx.strokeStyle=isHi?"#a78bfa":sat?"#34d399":"#fb7185"; ctx.lineWidth=isHi?4:2; ctx.stroke();
+    if(s.init){ ctx.beginPath(); ctx.arc(p.x,p.y,36,0,7); ctx.strokeStyle="#f59e0b"; ctx.lineWidth=1.6; ctx.stroke(); }
+    ctx.fillStyle="#fdf3e3"; ctx.font="bold 13px sans-serif"; ctx.textAlign="center";
+    ctx.fillText(s.name,p.x,p.y+1);
+    ctx.font="10px sans-serif"; ctx.fillStyle="#d8bfa0";
+    ctx.fillText([...s.props].join(","),p.x,p.y+15);
+  }
+}
+function runCheck(){
+  let model,result;
+  try{
+    model=parseModel($("model").value);
+    result=check(model,$("formula").value);
+  }catch(e){
+    $("verdict").textContent="輸入錯誤："+e.message; $("verdict").className="unsat"; return;
+  }
+  lastModel=model; lastResult=result; highlightIdx=-1;
+  if(playTimer){clearInterval(playTimer);playTimer=null;}
+  $("inputInfo").textContent="狀態 "+model.states.length+" 個、轉移 "+
+    model.states.reduce((n,s)=>n+model.succ[s.name].length,0)+" 條、命題："+
+    (model.props.join(", ")||"（無）")+(model.warnings.length?"。⚠ "+model.warnings.join("；"):"");
+  const v=$("verdict");
+  v.textContent=(result.holdsAtInitial?"✅ 成立":"⛔ 不成立")+"："+formatCTL(result.ast)+
+    "（初始狀態 "+model.initial.join(", ")+"）";
+  v.className=result.holdsAtInitial?"sat":"unsat";
+  $("stateChips").innerHTML=model.states.map(s=>{
+    const sat=result.satSet.has(s.name);
+    return '<span class="chip '+(sat?"t":"f")+'">'+s.name+(s.init?"（init）":"")+"："+(sat?"滿足":"不滿足")+"</span>";
+  }).join("");
+  lastWitness=witness(model,result.ast,model.initial[0]);
+  $("witness").textContent=lastWitness?
+    lastWitness.desc+"："+lastWitness.states.join(" → ")+
+    (lastWitness.type==="lasso"?" → ↩ 回到 "+lastWitness.states[lastWitness.cycleStart]+" 無限循環":""):
+    "此公式型態沒有單一路徑見證／反例（例如 AG 成立需要檢查所有路徑，標記集合即證明）。";
+  $("labels").innerHTML="<table><tr><th>子公式</th><th>滿足狀態集合</th></tr>"+
+    result.labels.map(l=>"<tr><td><code>"+l.text+"</code></td><td>{"+l.states.join(", ")+"}</td></tr>").join("")+"</table>";
+  $("iterLog").textContent=result.iterations.length?
+    result.iterations.map(it=>it.formula+"  ["+it.kind+"不動點] 集合大小："+it.sizes.join(" → ")).join("\n"):
+    "（無時序運算子，不需不動點迭代）";
+  drawGraph();
+}
+function loadPreset(p){
+  $("model").value=p.text;
+  $("formula").value=p.formulas[0];
+  const box=$("formulaBtns"); box.innerHTML="";
+  p.formulas.forEach(f=>{
+    const b=document.createElement("button"); b.className="formula"; b.textContent=f;
+    b.addEventListener("click",()=>{ $("formula").value=f; runCheck(); });
+    box.appendChild(b);
+  });
+  runCheck();
+}
+function init(){
+  const box=$("presets");
+  PRESETS.forEach(p=>{
+    const b=document.createElement("button"); b.className="ghost"; b.textContent=p.name;
+    b.addEventListener("click",()=>loadPreset(p));
+    box.appendChild(b);
+  });
+  $("checkBtn").addEventListener("click",runCheck);
+  $("stepBtn").addEventListener("click",()=>{
+    if(!lastWitness||!lastWitness.states.length) return;
+    if(playTimer){clearInterval(playTimer);playTimer=null;}
+    highlightIdx=0; drawGraph();
+    playTimer=setInterval(()=>{
+      highlightIdx++;
+      if(highlightIdx>=lastWitness.states.length){
+        if(lastWitness.type==="lasso") highlightIdx=lastWitness.cycleStart;
+        else { clearInterval(playTimer); playTimer=null; highlightIdx=lastWitness.states.length-1; }
+      }
+      drawGraph();
+    },700);
+  });
+  loadPreset(PRESETS[1]);
+}
+init(); /* script is at end of body: DOM above is parsed */
+window.__app={parseModel,parseCTL,formatCTL,check,witness,PRESETS,
+  getLastResult:()=>lastResult,getLastWitness:()=>lastWitness};
+</script>
+</body>
+</html>
